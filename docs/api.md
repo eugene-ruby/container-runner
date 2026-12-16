@@ -89,7 +89,7 @@ Example immediately after successful creation:
 }
 ```
 
-Job statuses: `creating`, `active`, `deleting`, `deleted`. Container completion never changes them. Deleted Jobs retain their network, volume, and container metadata. `deleted_at` is set only after confirmed cleanup; partial cleanup retains `deleting` with null `deleted_at`.
+Job statuses: `creating`, `active`, `deleting`, `deleted`. Container completion never changes them. Deleted Jobs retain their network, volume, and container metadata. `deleted_at` is set only after the first confirmed cleanup; initial partial cleanup retains `deleting` with null `deleted_at`. Repeating DELETE on a previously deleted Job retains its `deleted` status and original `deleted_at` even when a recheck fails or is interrupted. Ownership and absence checks still run, and explicit cleanup can remove reappeared owned resources. Retention age is measured from the first successful deletion, never from a later DELETE. Before purging history, retention freshly inspects registered resources and matching ownership-labelled inventory; any resource presence or inability to confirm absence defers purge.
 
 All timestamps are UTC RFC 3339 with optional nanoseconds. Internal database IDs are never exposed. `docker_id` is omitted until known and retained for audit after deletion; Docker volume IDs equal their physical names. Resource observations:
 

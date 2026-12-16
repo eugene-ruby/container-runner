@@ -359,8 +359,13 @@ func (s *Service) DeleteJob(ctx context.Context, id string) error {
 	if e != nil {
 		return e
 	}
-	if e = s.Store.status(ctx, j, "deleting"); e != nil {
-		return e
+	// A completed deletion is audit history, not a new deletion attempt.
+	// Keep its status and original timestamp durable even if rechecking or
+	// explicit cleanup of a reappeared resource fails or is interrupted.
+	if j.Status != "deleted" {
+		if e = s.Store.status(ctx, j, "deleting"); e != nil {
+			return e
+		}
 	}
 	var failures []error
 	for _, c := range j.Containers {
@@ -397,10 +402,6 @@ func (s *Service) DeleteJob(ctx context.Context, id string) error {
 	}
 	if len(fs) > 0 {
 		return fail(409, "unregistered_resources", "Unregistered resources require operator inspection.")
-	}
-	if j.Status == "deleted" {
-		_, e = s.Store.DB.ExecContext(ctx, "UPDATE jobs SET status='deleted',deleted_at=?,updated_at=? WHERE id=?", j.DeletedAt, now(), j.ID)
-		return e
 	}
 	return s.Store.status(ctx, j, "deleted")
 }
@@ -478,11 +479,74 @@ func (s *Service) Retain(ctx context.Context, days int) error {
 	}
 	for _, id := range ids {
 		unlock := s.locks.lock(id)
-		_, e = s.Store.DB.ExecContext(ctx, "DELETE FROM jobs WHERE public_id=? AND status='deleted' AND deleted_at<? AND NOT EXISTS(SELECT 1 FROM findings WHERE job_public_id=?)", id, cutoff, id)
+		e = s.retainJob(ctx, id, cutoff)
 		unlock()
 		if e != nil {
 			return e
 		}
 	}
 	return nil
+}
+
+// retainJob requires the Job lock. Docker checks finish before the short
+// purge transaction; findings from a prior reconciliation are not proof of
+// current absence (or presence).
+func (s *Service) retainJob(ctx context.Context, id, cutoff string) error {
+	j, e := s.Store.job(ctx, id)
+	if e != nil {
+		return e
+	}
+	if j.Status != "deleted" || j.DeletedAt == nil || *j.DeletedAt >= cutoff {
+		return nil
+	}
+	absent, e := s.resourcesAbsent(ctx, j)
+	if e != nil {
+		return e
+	}
+	if !absent {
+		return nil
+	}
+	return s.Store.purgeJob(ctx, j, cutoff)
+}
+
+// Only a not-found inspection confirms absence. Ownership mismatches and
+// dependency failures defer purge. Inventory also catches renamed resources
+// and resources which never acquired a matching database registration.
+func (s *Service) resourcesAbsent(ctx context.Context, j Job) (bool, error) {
+	resources := []Resource{j.Network}
+	for _, v := range j.Volumes {
+		resources = append(resources, v.Resource)
+	}
+	for _, c := range j.Containers {
+		resources = append(resources, c.Resource)
+	}
+	for _, r := range resources {
+		// Check both durable names and confirmed IDs. An externally renamed
+		// container still exists even if its ownership labels were also removed.
+		references := []string{r.PhysicalName}
+		if r.DockerID != "" && r.DockerID != r.PhysicalName {
+			references = append(references, r.DockerID)
+		}
+		for _, reference := range references {
+			candidate := r
+			candidate.PhysicalName = reference
+			_, e := s.inspect(ctx, j, candidate)
+			if e == nil {
+				return false, nil
+			}
+			if !errors.Is(e, ErrMissing) {
+				return false, e
+			}
+		}
+	}
+	inventory, e := s.Engine.Inventory(ctx, s.Store.Instance)
+	if e != nil {
+		return false, e
+	}
+	for _, r := range inventory {
+		if r.Labels[labelPrefix+"instance"] == s.Store.Instance && r.Labels[labelPrefix+"job"] == j.PublicID {
+			return false, nil
+		}
+	}
+	return true, ctx.Err()
 }

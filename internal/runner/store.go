@@ -238,7 +238,7 @@ func (s *Store) status(ctx context.Context, j Job, status string) error {
 		v := now()
 		deleted = &v
 	}
-	_, e := s.DB.ExecContext(ctx, "UPDATE jobs SET status=?,updated_at=?,deleted_at=? WHERE id=?", status, now(), deleted, j.ID)
+	_, e := s.DB.ExecContext(ctx, "UPDATE jobs SET status=?,updated_at=?,deleted_at=COALESCE(deleted_at,?) WHERE id=?", status, now(), deleted, j.ID)
 	return e
 }
 func (s *Store) deleteContainer(ctx context.Context, c Container) error {
@@ -301,4 +301,28 @@ func (s *Store) findings(ctx context.Context, id string) ([]Finding, error) {
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// Called under the Job mutex after fresh Docker absence checks. Recheck the
+// exact original deletion timestamp as well as status and retention cutoff.
+func (s *Store) purgeJob(ctx context.Context, j Job, cutoff string) error {
+	tx, e := s.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	result, e := tx.ExecContext(ctx, "DELETE FROM jobs WHERE id=? AND status='deleted' AND deleted_at=? AND deleted_at<?", j.ID, j.DeletedAt, cutoff)
+	if e != nil {
+		return e
+	}
+	count, e := result.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if count == 1 {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM findings WHERE job_public_id=?", j.PublicID); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
 }

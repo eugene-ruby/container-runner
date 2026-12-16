@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -48,9 +51,19 @@ type Engine interface {
 type Docker struct{ Client *client.Client }
 
 func NewDocker() (*Docker, error) {
-	c, e := client.New(client.FromEnv)
+	host := os.Getenv("DOCKER_HOST")
+	if host == "" {
+		host = "unix:///var/run/docker.sock"
+	}
+	endpoint, e := url.Parse(host)
+	if e != nil || endpoint.Scheme != "unix" || endpoint.Host != "" || endpoint.User != nil || endpoint.Opaque != "" || !filepath.IsAbs(endpoint.Path) || strings.ContainsRune(endpoint.Path, 0) || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
+		// Never include the rejected endpoint or parser error: either can contain
+		// credentials supplied in the environment.
+		return nil, fmt.Errorf("Docker configuration requires a local Unix socket (DOCKER_HOST=unix:///absolute/path.sock)")
+	}
+	c, e := client.New(client.WithHost(host), client.WithAPIVersionFromEnv())
 	if e != nil {
-		return nil, e
+		return nil, fmt.Errorf("invalid Docker client configuration; check DOCKER_API_VERSION")
 	}
 	return &Docker{c}, nil
 }
@@ -114,6 +127,11 @@ func (d *Docker) Inventory(ctx context.Context, instance string) ([]OwnedResourc
 	vs, e := d.Client.VolumeList(ctx, client.VolumeListOptions{Filters: f})
 	if e != nil {
 		return nil, e
+	}
+	if len(vs.Warnings) != 0 {
+		// Docker may return a partial volume list with warnings. It cannot prove
+		// absence for reconciliation or retention; never expose warning contents.
+		return nil, fmt.Errorf("Docker volume inventory is incomplete")
 	}
 	for _, v := range vs.Items {
 		out = append(out, OwnedResource{"volume", v.Name, v.Labels})

@@ -30,7 +30,7 @@ HTTP always listens on `127.0.0.1`. For remote access, an independently managed 
 | `JOB_RETENTION_DAYS` | `30` | Days to retain successfully deleted Jobs; 1–36500 |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (slog syntax also accepted) |
 
-The Docker SDK supports `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, and `DOCKER_API_VERSION`. Default: the local Unix socket. Docker CLI contexts are not automatically read. Operators must point Runner at the **local** Engine; remote Engines are outside the host singleton guarantee. Protect the environment file; Runner does not store its API key in SQLite.
+Docker connects only through a local Unix socket. `DOCKER_HOST` defaults to `unix:///var/run/docker.sock`; an override must use `unix:///absolute/path.sock` without an authority, credentials, query, or fragment. TCP endpoints (including loopback), HTTP(S), SSH, and other transports are rejected at startup with a safe configuration error. `DOCKER_API_VERSION` remains supported; TLS-specific environment variables are not read for Unix sockets. Docker CLI contexts are not automatically read. The socket must belong to the local Engine; forwarding a remote Engine through a local socket is unsupported. Protect the environment file; Runner does not store its API key in SQLite.
 
 One process holds `/run/lock/container-runner.lock` with exclusive nonblocking `flock`, acquired before opening SQLite or contacting Docker. A second process exits nonzero even with another port or database. Do not remove or replace this file while Runner is running.
 
@@ -56,6 +56,8 @@ curl --fail-with-body -H "Authorization: Bearer $API_KEY" \
 curl --fail-with-body -X DELETE -H "Authorization: Bearer $API_KEY" \
   "$RUNNER_URL/v1/jobs/$JOB_ID"
 ```
+
+Repeated DELETE preserves the original successful deletion timestamp, including when a later check fails or is interrupted. Retention uses that original date and freshly verifies both registered resources and matching ownership-labelled inventory before purging history. It defers purge if resources remain or Docker state cannot be confirmed.
 
 The [HTTP contract](docs/api.md) defines requests, responses, errors, pagination, and log limits. See [architecture](docs/architecture.md) for persistence and crash handling.
 

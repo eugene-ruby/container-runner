@@ -50,10 +50,11 @@ func TestNativeProcess(t *testing.T) {
 		output *bytes.Buffer
 		done   chan error
 	}
-	start := func(port, db string) *process {
+	start := func(port, db string, env ...string) *process {
 		p := &process{output: &bytes.Buffer{}, done: make(chan error, 1)}
 		p.cmd = exec.Command(os.Args[0], "-test.run=^TestNativeProcess$")
 		p.cmd.Env = append(os.Environ(), "RUNNER_PROCESS_HELPER=1", "API_KEY=test-process-token", "HTTP_PORT="+port, "DATABASE_PATH="+db)
+		p.cmd.Env = append(p.cmd.Env, env...)
 		p.cmd.Stdout = p.output
 		p.cmd.Stderr = p.output
 		if e := p.cmd.Start(); e != nil {
@@ -132,4 +133,20 @@ func TestNativeProcess(t *testing.T) {
 	third := start(thirdPort, filepath.Join(t.TempDir(), "third.db"))
 	waitReady(third, thirdPort)
 	stop(third)
+	// The native executable must reject a remote endpoint at startup, reporting
+	// only the configuration rule rather than the supplied credentials or URL.
+	remoteHost := "tcp://user:startup-secret@remote.example.invalid:2375"
+	remote := start(newPort(), filepath.Join(t.TempDir(), "remote.db"), "DOCKER_HOST="+remoteHost)
+	select {
+	case e := <-remote.done:
+		output := remote.output.String()
+		if e == nil || !strings.Contains(output, "local Unix socket") {
+			t.Fatalf("remote Engine not rejected clearly: %v %s", e, output)
+		}
+		if strings.Contains(output, "startup-secret") || strings.Contains(output, remoteHost) {
+			t.Fatal("Docker endpoint leaked in startup error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote endpoint not rejected promptly")
+	}
 }

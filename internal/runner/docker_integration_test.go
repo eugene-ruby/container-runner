@@ -333,3 +333,63 @@ func TestDockerImageDefaultsAndDeclaredVolumes(t *testing.T) {
 	}
 	waitExit(t, s, j.PublicID, c.Name, 2)
 }
+
+func TestDockerRetentionRechecksCurrentResources(t *testing.T) {
+	s, d, image := integration(t)
+	ctx := context.Background()
+	j := mustJob(t, s, "workspace")
+	createIntegrationContainer(t, s, j, ContainerInput{Name: "worker", Image: image})
+	if e := s.DeleteJob(ctx, j.PublicID); e != nil {
+		t.Fatal(e)
+	}
+	old := time.Now().UTC().AddDate(0, 0, -31).Format(time.RFC3339Nano)
+	if _, e := s.Store.DB.Exec("UPDATE jobs SET deleted_at=? WHERE id=?", old, j.ID); e != nil {
+		t.Fatal(e)
+	}
+	j, e := s.Store.job(ctx, j.PublicID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.DeleteJob(ctx, j.PublicID); e != nil {
+		t.Fatal(e)
+	}
+	assertDeletionHistory(t, s.Store, j)
+	registered := j.Volumes[0].Resource
+	if _, e = d.CreateVolume(ctx, registered.PhysicalName, s.labels(j, registered)); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = d.Remove(context.Background(), "volume", registered.PhysicalName) })
+	if e = s.Retain(ctx, 30); e != nil {
+		t.Fatal(e)
+	}
+	assertDeletionHistory(t, s.Store, j)
+	if _, e = s.inspect(ctx, j, registered); e != nil {
+		t.Fatal("retention changed registered volume", e)
+	}
+	if e = d.Remove(ctx, "volume", registered.PhysicalName); e != nil {
+		t.Fatal(e)
+	}
+	orphan := Resource{Kind: "volume", Name: "orphan", PhysicalName: physical()}
+	if _, e = d.CreateVolume(ctx, orphan.PhysicalName, s.labels(j, orphan)); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = d.Remove(context.Background(), "volume", orphan.PhysicalName) })
+	if e = s.Retain(ctx, 30); e != nil {
+		t.Fatal(e)
+	}
+	assertDeletionHistory(t, s.Store, j)
+	if _, e = d.Inspect(ctx, "volume", orphan.PhysicalName); e != nil {
+		t.Fatal("retention changed unregistered volume", e)
+	}
+	if e = s.Reconcile(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e = d.Remove(ctx, "volume", orphan.PhysicalName); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Retain(ctx, 30); e != nil {
+		t.Fatal(e)
+	}
+	_, e = s.Store.job(ctx, j.PublicID)
+	faultStatus(t, e, 404)
+}

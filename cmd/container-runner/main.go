@@ -44,7 +44,7 @@ func run() error {
 	defer store.DB.Close()
 	engine, e := runner.NewDocker()
 	if e != nil {
-		return fmt.Errorf("cannot configure Docker client")
+		return fmt.Errorf("cannot configure Docker client: %w", e)
 	}
 	defer engine.Client.Close()
 	service := runner.NewService(store, engine)
