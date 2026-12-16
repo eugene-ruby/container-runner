@@ -1,0 +1,26 @@
+[Unit]
+Description=Container Runner
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/container-runner.env
+ExecStart=/usr/local/bin/container-runner
+WorkingDirectory=/var/lib/container-runner
+StateDirectory=container-runner
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/container-runner /run/lock
+
+[Install]
+WantedBy=multi-user.target
