@@ -6,19 +6,29 @@ An **Actor** chooses local images, commands, entrypoints, environment variables,
 
 A **Job** owns one standard bridge network, a fixed set of named managed volumes, and dynamically created containers. Job lifetime is independent of container execution. A successful create does not start a container; start does not wait for readiness or exit. Restart policy is always `no`.
 
-## Build and run
+## Build and install
 
-Requirements: Go matching `go.mod`, native Linux, a Linux Docker Engine with a compatible API (tested with Engine 29.2.1 / API 1.53), and local images prepared by the operator. SQLite is embedded and does not require CGO or a separate server. Runner never pulls or builds images.
+Requirements: native Linux, Go matching `go.mod`, a Linux Docker Engine with a compatible API (tested with Engine 29.2.1 / API 1.53), and local images prepared by the operator. SQLite is embedded; no external database or CGO is required. Runner never pulls or builds worker images.
+
+On a **Debian 13** host with Docker Engine already installed:
 
 ```sh
+sudo apt update
+sudo apt install -y git make golang-go ca-certificates
+
+cd ~
+git clone https://github.com/eugene-ruby/container-runner.git
+cd container-runner
+
+go version
+go env GOTOOLCHAIN
 make build
-sudo install -m 0755 bin/container-runner /usr/local/bin/container-runner
-sudo install -d -m 0700 /var/lib/container-runner
-# Set API_KEY through your secret management mechanism before starting.
-sudo --preserve-env=API_KEY /usr/local/bin/container-runner
+ls -lh bin/container-runner
 ```
 
-HTTP always listens on `127.0.0.1`. For remote access, an independently managed reverse proxy must provide HTTPS and IP restrictions. See [installation and operations](docs/operations.md) for systemd and proxy setup.
+The version required by `go.mod` is Go **1.27.4**. Debian's `golang-go` may be older; with `GOTOOLCHAIN=auto`, Go downloads the matching toolchain during the first build. Network access is required for the initial toolchain/module downloads. If automatic toolchain selection was disabled, use `go env -w GOTOOLCHAIN=auto`.
+
+**The build does not install or start the service.** Follow the [Debian 13 installation and operations guide](docs/operations.md) for the systemd unit, secure `API_KEY` generation, and the complete HTTP → Certbot → HTTPS setup with a trusted-IP allowlist. Runner listens only on `127.0.0.1` and must not be exposed directly.
 
 ## Configuration
 
